@@ -13,7 +13,7 @@ class VideoCamera(object):
         self.cur_frame = 0
         self.video = None
         self.dict_face_area = {}
-        self.detector = RetinaFace(gpu_id=0)
+        self.detector = RetinaFace(gpu_id=-1)
 
     def __del__(self):
         self.video.release()

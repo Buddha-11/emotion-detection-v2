@@ -56,9 +56,13 @@ def pred_one_video(path):
     filename = os.path.basename(path)[:-4] + '.csv'
     df.to_csv(os.path.join(args.path_save,filename), index=False)
     end_time = time.time() - start_time
-    mode = stats.mode(np.argmax(pred, axis=1))[0]
+
+    # Normalize scipy.stats.mode output across SciPy versions to a Python int.
+    mode_res = stats.mode(np.argmax(pred, axis=1), keepdims=False)
+    mode_idx = int(np.asarray(mode_res.mode).reshape(-1)[0])
+
     print('Report saved in: ', os.path.join(args.path_save,filename))
-    print('Predicted emotion: ', label_model[mode])
+    print('Predicted emotion: ', label_model[mode_idx])
     print('Lead time: {} s'.format(np.round(end_time, 2)))
     print()
 
