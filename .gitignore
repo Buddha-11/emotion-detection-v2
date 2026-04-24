@@ -41,3 +41,7 @@ result_videos/
 *.mp4
 *.gif
 *.csv
+
+node_modules/
+
+.env

@@ -1,0 +1,13 @@
+/* App.css — animation keyframes & global overrides */
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Reset vite default #root constraints */
+#root {
+  width: 100%;
+  max-width: 100%;
+  border: none;
+  text-align: left;
+}
