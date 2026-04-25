@@ -3,40 +3,91 @@ import Webcam from "react-webcam";
 import { io } from "socket.io-client";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
+import {
+  BarChart, Bar, XAxis, YAxis, Tooltip, Cell, ResponsiveContainer,
+} from "recharts";
 
 const socket = io("http://localhost:5000");
 
 const EMOTIONS = ["Neutral", "Happiness", "Sadness", "Surprise", "Fear", "Disgust", "Anger"];
 
 const EMOTION_META = {
-  Neutral: { color: "#8b949e", icon: "😐", desc: "Calm and composed" },
+  Neutral:   { color: "#8b949e", icon: "😐", desc: "Calm and composed" },
   Happiness: { color: "#3fb950", icon: "😄", desc: "Feeling joyful" },
-  Sadness: { color: "#58a6ff", icon: "😢", desc: "Feeling low" },
-  Surprise: { color: "#e3b341", icon: "😲", desc: "Caught off guard" },
-  Fear: { color: "#a78bfa", icon: "😨", desc: "Feeling anxious" },
-  Disgust: { color: "#f0883e", icon: "😒", desc: "Feeling averse" },
-  Anger: { color: "#f85149", icon: "😠", desc: "Feeling frustrated" },
+  Sadness:   { color: "#58a6ff", icon: "😢", desc: "Feeling low" },
+  Surprise:  { color: "#e3b341", icon: "😲", desc: "Caught off guard" },
+  Fear:      { color: "#a78bfa", icon: "😨", desc: "Feeling anxious" },
+  Disgust:   { color: "#f0883e", icon: "😒", desc: "Feeling averse" },
+  Anger:     { color: "#f85149", icon: "😠", desc: "Feeling frustrated" },
 };
 
 const SCAN_DURATION = 15;
 
+// Build zero-state distribution
+const zeroDistribution = () => Object.fromEntries(EMOTIONS.map((e) => [e, 0]));
+
+// ── Custom tooltip for the live bar chart ──
+function LiveBarTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const { name, value } = payload[0];
+  const meta = EMOTION_META[name];
+  return (
+    <div style={{
+      background: "#1c2330",
+      border: "1px solid rgba(240,246,252,0.12)",
+      borderRadius: "10px",
+      padding: "8px 14px",
+      display: "flex",
+      gap: "10px",
+      alignItems: "center",
+      fontSize: "0.8125rem",
+      boxShadow: "0 4px 16px rgba(0,0,0,0.5)",
+    }}>
+      <span style={{ color: meta?.color }}>{meta?.icon} {name}</span>
+      <strong style={{ color: "#e6edf3" }}>{(value * 100).toFixed(1)}%</strong>
+    </div>
+  );
+}
+
 export default function Scan() {
   const webcamRef = useRef(null);
   const navigate = useNavigate();
-  const emotionBuffer = useRef([]);
+
+  // Stores full probability vectors per frame (object[])
+  const probBuffer = useRef([]);
 
   const [emotion, setEmotion] = useState(null);
   const [timer, setTimer] = useState(SCAN_DURATION);
   const [isRecording, setIsRecording] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null); // null | "saving" | "done" | "error"
 
+  // Live distribution shown in the bar chart (averages across all frames so far)
+  const [liveDistribution, setLiveDistribution] = useState(zeroDistribution());
+
   // ── Socket listener ──────────────────────────────────
   useEffect(() => {
     socket.on("emotion", (data) => {
       if (!data?.emotion) return;
-      if (["loading", "processing", "no_face", "invalid_frame"].includes(data.emotion)) return;
+      if (["loading", "processing", "no_face", "invalid_frame", "invalid_format", "invalid_face", "invalid_crop"].includes(data.emotion)) return;
+
       setEmotion(data.emotion);
-      if (isRecording) emotionBuffer.current.push(data.emotion);
+
+      if (isRecording) {
+        // Use full probability vector if available, otherwise fall back to one-hot
+        const probs = data.probabilities
+          ? { ...data.probabilities }
+          : Object.fromEntries(EMOTIONS.map((e) => [e, e === data.emotion ? 1 : 0]));
+
+        probBuffer.current.push(probs);
+
+        // Recompute live average distribution
+        const n = probBuffer.current.length;
+        const avg = zeroDistribution();
+        probBuffer.current.forEach((p) => {
+          EMOTIONS.forEach((e) => { avg[e] += (p[e] || 0) / n; });
+        });
+        setLiveDistribution({ ...avg });
+      }
     });
     return () => socket.off("emotion");
   }, [isRecording]);
@@ -56,7 +107,8 @@ export default function Scan() {
     setIsRecording(true);
     setTimer(SCAN_DURATION);
     setSaveStatus(null);
-    emotionBuffer.current = [];
+    probBuffer.current = [];
+    setLiveDistribution(zeroDistribution());
 
     const countdown = setInterval(() => setTimer((t) => t - 1), 1000);
 
@@ -70,11 +122,17 @@ export default function Scan() {
   // ── Process & save ───────────────────────────────────
   const processResults = async () => {
     setSaveStatus("saving");
-    const counts = {};
-    emotionBuffer.current.forEach((e) => { counts[e] = (counts[e] || 0) + 1; });
-    const total = emotionBuffer.current.length || 1;
-    const distribution = {};
-    EMOTIONS.forEach((e) => { distribution[e] = (counts[e] || 0) / total; });
+    const n = probBuffer.current.length || 1;
+
+    // Average the full probability vector across every captured frame
+    const distribution = zeroDistribution();
+    probBuffer.current.forEach((p) => {
+      EMOTIONS.forEach((e) => { distribution[e] += (p[e] || 0) / n; });
+    });
+
+    // Normalise so it always sums to 1
+    const total = Object.values(distribution).reduce((a, b) => a + b, 0) || 1;
+    EMOTIONS.forEach((e) => { distribution[e] = distribution[e] / total; });
 
     try {
       await axios.post(
@@ -96,6 +154,12 @@ export default function Scan() {
   const progress = isRecording ? (timer / SCAN_DURATION) * circ : circ;
 
   const meta = emotion ? EMOTION_META[emotion] : null;
+
+  // Build chart data sorted by value desc
+  const barData = EMOTIONS.map((e) => ({ name: e, value: liveDistribution[e] }))
+    .sort((a, b) => b.value - a.value);
+
+  const hasBarData = barData.some((d) => d.value > 0);
 
   return (
     <div className="page">
@@ -141,7 +205,7 @@ export default function Scan() {
                   {isRecording ? "Recording" : "Live Preview"}
                 </div>
 
-                {/* Emotion chip — always show when an emotion is detected */}
+                {/* Emotion chip */}
                 {emotion && (
                   <div
                     className="emotion-chip"
@@ -151,7 +215,7 @@ export default function Scan() {
                   </div>
                 )}
 
-                {/* Timer overlay during recording */}
+                {/* Timer overlay */}
                 {isRecording && (
                   <div style={styles.timerOverlay}>
                     <svg width="80" height="80" viewBox="0 0 80 80">
@@ -174,21 +238,19 @@ export default function Scan() {
                 )}
               </div>
 
-              {/* Live emotion banner — shown during recording */}
+              {/* Live emotion banner during recording */}
               {isRecording && emotion && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "12px",
-                    padding: "12px 20px",
-                    borderRadius: "12px",
-                    background: `${meta?.color}12`,
-                    border: `1px solid ${meta?.color}40`,
-                    boxShadow: `0 0 16px ${meta?.color}18`,
-                    transition: "all 0.4s ease",
-                  }}
-                >
+                <div style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "12px",
+                  padding: "12px 20px",
+                  borderRadius: "12px",
+                  background: `${meta?.color}12`,
+                  border: `1px solid ${meta?.color}40`,
+                  boxShadow: `0 0 16px ${meta?.color}18`,
+                  transition: "all 0.4s ease",
+                }}>
                   <span style={{ fontSize: "1.75rem", lineHeight: 1 }}>{meta?.icon}</span>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontSize: "0.7rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.08em", color: "#8b949e", marginBottom: "2px" }}>Currently Detecting</div>
@@ -236,7 +298,7 @@ export default function Scan() {
               </p>
             </div>
 
-            {/* Right: live emotion panel */}
+            {/* Right: panels */}
             <div style={styles.rightCol} className="animate-fade-up delay-1">
               <div style={styles.sectionLabel}>Live Analysis</div>
 
@@ -270,29 +332,88 @@ export default function Scan() {
                 )}
               </div>
 
-              {/* Emotion legend */}
+              {/* ── Live Session Bar Chart ── */}
               <div className="card" style={{ marginTop: "20px" }}>
                 <div className="card-header" style={{ marginBottom: "12px" }}>
-                  <span className="card-title">Emotion Legend</span>
+                  <span className="card-title">Session Makeup</span>
+                  <span className="badge badge-brand">
+                    {isRecording ? "Live" : hasBarData ? "Final" : "Idle"}
+                  </span>
                 </div>
-                <div style={styles.legendGrid}>
-                  {EMOTIONS.map((e) => (
-                    <div
-                      key={e}
-                      style={{
-                        ...styles.legendItem,
-                        background: emotion === e ? `${EMOTION_META[e].color}15` : "transparent",
-                        border: `1px solid ${emotion === e ? EMOTION_META[e].color + "40" : "transparent"}`,
-                      }}
+
+                {hasBarData ? (
+                  <ResponsiveContainer width="100%" height={200}>
+                    <BarChart
+                      data={barData}
+                      layout="vertical"
+                      margin={{ top: 0, right: 8, left: 8, bottom: 0 }}
+                      barCategoryGap="20%"
                     >
-                      <span style={styles.legendDot(EMOTION_META[e].color)} />
-                      <span style={styles.legendIcon}>{EMOTION_META[e].icon}</span>
-                      <span style={{ fontSize: "0.8125rem", color: emotion === e ? EMOTION_META[e].color : "#8b949e", fontWeight: emotion === e ? 600 : 400 }}>
-                        {e}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                      <XAxis
+                        type="number"
+                        domain={[0, 1]}
+                        tickFormatter={(v) => `${(v * 100).toFixed(0)}%`}
+                        tick={{ fill: "#8b949e", fontSize: 10, fontFamily: "Inter" }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={72}
+                        tick={({ x, y, payload }) => {
+                          const m = EMOTION_META[payload.value];
+                          return (
+                            <text
+                              x={x}
+                              y={y}
+                              dy={4}
+                              textAnchor="end"
+                              fill={m?.color || "#8b949e"}
+                              fontSize={11}
+                              fontFamily="Inter"
+                            >
+                              {m?.icon} {payload.value}
+                            </text>
+                          );
+                        }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip content={<LiveBarTooltip />} cursor={{ fill: "rgba(255,255,255,0.03)" }} />
+                      <Bar dataKey="value" radius={[0, 6, 6, 0]}>
+                        {barData.map((entry) => (
+                          <Cell
+                            key={entry.name}
+                            fill={EMOTION_META[entry.name]?.color || "#5eead4"}
+                            fillOpacity={0.85}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div style={styles.emptyChart}>
+                    <span style={{ fontSize: "1.75rem" }}>📊</span>
+                    <span style={{ color: "#484f58", fontSize: "0.8125rem" }}>
+                      {isRecording ? "Warming up…" : "Start a scan to see live breakdown"}
+                    </span>
+                  </div>
+                )}
+
+                {/* mini legend below chart */}
+                {hasBarData && (
+                  <div style={styles.miniLegend}>
+                    {barData.filter((d) => d.value > 0.01).map((d) => (
+                      <div key={d.name} style={styles.miniLegendItem}>
+                        <span style={{ ...styles.miniDot, background: EMOTION_META[d.name]?.color }} />
+                        <span style={{ color: "#8b949e", fontSize: "0.75rem" }}>
+                          {(d.value * 100).toFixed(1)}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Tips card */}
@@ -322,7 +443,7 @@ const styles = {
   main: { flex: 1, padding: "40px 0 60px" },
   layout: {
     display: "grid",
-    gridTemplateColumns: "1fr 380px",
+    gridTemplateColumns: "1fr 400px",
     gap: "28px",
     alignItems: "start",
   },
@@ -381,27 +502,33 @@ const styles = {
     flexDirection: "column",
     alignItems: "center",
     gap: "16px",
-    padding: "32px 24px",
-    minHeight: "180px",
+    padding: "28px 24px",
+    minHeight: "160px",
     justifyContent: "center",
     transition: "border-color 0.4s ease, box-shadow 0.4s ease",
   },
-  bigEmoji: { fontSize: "3.5rem", lineHeight: 1, transition: "filter 0.4s ease" },
-  emotionName: { fontSize: "1.5rem", fontWeight: 700, fontFamily: "'Plus Jakarta Sans', sans-serif", transition: "color 0.4s ease" },
+  bigEmoji: { fontSize: "3rem", lineHeight: 1, transition: "filter 0.4s ease" },
+  emotionName: { fontSize: "1.4rem", fontWeight: 700, fontFamily: "'Plus Jakarta Sans', sans-serif", transition: "color 0.4s ease" },
   emotionDesc: { color: "#8b949e", fontSize: "0.875rem", marginTop: "4px" },
 
-  legendGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" },
-  legendItem: {
+  emptyChart: {
     display: "flex",
+    flexDirection: "column",
     alignItems: "center",
-    gap: "8px",
-    padding: "6px 10px",
-    borderRadius: "8px",
-    transition: "background 0.3s, border 0.3s",
-    cursor: "default",
+    gap: "10px",
+    padding: "28px 0",
   },
-  legendDot: (color) => ({ width: "8px", height: "8px", borderRadius: "50%", background: color, flexShrink: 0 }),
-  legendIcon: { fontSize: "1rem" },
+
+  miniLegend: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "8px",
+    marginTop: "10px",
+    paddingTop: "10px",
+    borderTop: "1px solid rgba(240,246,252,0.06)",
+  },
+  miniLegendItem: { display: "flex", alignItems: "center", gap: "5px" },
+  miniDot: { width: "8px", height: "8px", borderRadius: "50%", flexShrink: 0 },
 
   tipRow: { display: "flex", gap: "10px", alignItems: "flex-start", marginBottom: "8px" },
 };

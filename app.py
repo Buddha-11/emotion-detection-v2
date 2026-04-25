@@ -136,7 +136,8 @@ def handle_frame(data):
 
         emit("emotion", {
             "emotion": LABELS[idx],
-            "confidence": float(probs[idx])
+            "confidence": float(probs[idx]),
+            "probabilities": {LABELS[i]: float(probs[i]) for i in range(len(LABELS))}
         })
 
     except Exception as e:
