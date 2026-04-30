@@ -8,6 +8,8 @@ It includes pretrained models and inference code for:
 - frame-level emotion feature extraction (CNN backbone)
 - temporal emotion modeling (LSTM)
 - video-level and real-time webcam prediction
+- optional audio emotion recognition
+- optional text emotion recognition with HuggingFace GoEmotions
 
 ## 1) What Technology Is Used
 
@@ -21,6 +23,8 @@ It includes pretrained models and inference code for:
 - OpenCV for image/video processing
 - batch-face (RetinaFace) for face detection
 - TensorFlow models (`.h5`) and optional TorchScript model artifacts (`.pth`)
+- PyTorch for the audio and text helper modules
+- HuggingFace Transformers for text emotion inference
 
 ### Model architecture used in this repo
 - Backbone model:
@@ -82,6 +86,10 @@ Training protocol described in the paper:
 - `run.py`: batch video inference and CSV report generation
 - `visualization.py`: create visualization videos from generated reports
 - `webcam_realtime.py`: real-time webcam inference pipeline
+- `app/realtime_app.py`: compatibility entrypoint for the existing webcam pipeline
+- `app/multimodal_app.py`: webcam + microphone + text emotion fusion app
+- `src/audio/`: modular audio preprocessing, model, and inference helpers
+- `src/text/`: modular text preprocessing, model, and runtime helpers
 - `functions/get_models.py`: model definitions and weight loading
 - `functions/get_face_areas.py`: face detection and preprocessing for videos
 - `functions/sequences.py`: temporal sequence construction
@@ -103,9 +111,8 @@ python -m pip install --upgrade pip setuptools wheel
 ### Step 2: Install dependencies
 
 ```powershell
-python -m pip install tensorflow==2.13.1 keras==2.13.1 numpy==1.24.3 scipy==1.10.1 pandas==1.5.3 h5py==3.8.0
-python -m pip install opencv-python==4.10.0.84 mediapipe==0.10.14 scikit-learn==1.5.1 seaborn==0.13.2 tqdm==4.66.4 batch-face==1.5.0 gdown==6.0.0
-python -m pip install torch==2.1.2 torchvision==0.16.2 torchaudio==2.1.2
+python -m pip install -r requirements.txt
+python -m pip install transformers
 ```
 
 ### Step 3: Download pretrained model weights
@@ -121,7 +128,7 @@ Copy-Item download_2\TensorFlow\RAVDESS_with_config.h5 models\LSTM\RAVDESS_with_
 
 ### Step 4: Run real-time webcam emotion recognition
 
-Use this command exactly:
+Use this command for the original video-only webcam pipeline:
 
 ```powershell
 .\.venv_exec\Scripts\python.exe webcam_realtime.py --camera 0 --conf 0.7 --step 5 --gpu_id -1
@@ -129,7 +136,59 @@ Use this command exactly:
 
 Press `q` to stop the webcam window.
 
-### Step 5: Run batch video inference (optional)
+You can also use the compatibility wrapper:
+
+```powershell
+.\.venv_exec\Scripts\python.exe app\realtime_app.py
+```
+
+### Step 5: Run multimodal webcam + microphone inference (optional)
+
+This keeps the existing video pipeline intact and adds audio as a separate module. For microphone support, install `sounddevice` first if it is not already available:
+
+```powershell
+python -m pip install sounddevice
+```
+
+Then run:
+
+```powershell
+.\.venv_exec\Scripts\python.exe app\multimodal_app.py --enable_audio --camera 0 --conf 0.7 --step 5 --gpu_id -1
+```
+
+Press `q` to stop the window. If microphone input is unavailable, the app falls back to video-only mode instead of crashing.
+
+### Step 6: Run full multimodal emotion recognition with text input (optional)
+
+This enables the HuggingFace RoBERTa GoEmotions text model and fuses video + audio + text with default weights `0.5 / 0.3 / 0.2`.
+
+```powershell
+.\.venv_exec\Scripts\python.exe app\multimodal_app.py --enable_audio --enable_text --camera 0 --conf 0.7 --step 5 --gpu_id -1
+```
+
+During runtime, type a text line into the terminal and press Enter. The latest text prediction is included in the fused emotion output.
+
+To pass a one-shot text sample from the command line, use:
+
+```powershell
+.\.venv_exec\Scripts\python.exe app\multimodal_app.py --enable_audio --enable_text --text_input "I am feeling calm and optimistic" --camera 0 --conf 0.7 --step 5 --gpu_id -1
+```
+
+### Step 7: Use GPU acceleration when available
+
+If your NVIDIA GPU and PyTorch build are configured correctly, use `--gpu_id 0` to enable GPU face detection and inference paths where supported:
+
+```powershell
+.\.venv_exec\Scripts\python.exe app\multimodal_app.py --enable_audio --enable_text --camera 0 --conf 0.7 --step 5 --gpu_id 0
+```
+
+If you want to confirm GPU access from Python, run:
+
+```powershell
+.\.venv_exec\Scripts\python.exe -c "import torch; print('cuda_available=', torch.cuda.is_available()); print('device=', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+```
+
+### Step 8: Run batch video inference (optional)
 
 ```powershell
 .\.venv_exec\Scripts\python.exe run.py --path_video video/ --path_save report/
@@ -137,7 +196,7 @@ Press `q` to stop the webcam window.
 
 This creates CSV reports under `report/`.
 
-### Step 6: Create visualization videos from reports (optional)
+### Step 9: Create visualization videos from reports (optional)
 
 ```powershell
 .\.venv_exec\Scripts\python.exe visualization.py
@@ -149,6 +208,7 @@ This repository demonstrates:
 - cross-corpus robust emotion recognition design
 - hybrid CNN + LSTM pipeline for dynamic facial affect
 - practical deployment flow from pretrained research weights to real-time webcam inference
+- modular audio and text extensions that do not break the original webcam pipeline
 
 The implementation supports both:
 - research inspection via notebooks
@@ -168,8 +228,10 @@ You are likely using the wrong Python interpreter. Use:
 - Try a different camera index (`--camera 1`, `--camera 2`).
 
 ### CUDA/GPU not available
-Use CPU-safe mode (already default in the command above):
+Use CPU-safe mode:
 - `--gpu_id -1`
+
+If text inference fails to load, the app will continue in video + audio mode.
 
 ## 8) Citation
 

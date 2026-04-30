@@ -33,6 +33,10 @@ dist/
 download_1/
 download_2/
 models/
+.cache/
+.cache/huggingface/
+.huggingface/
+hf_cache/
 
 # Generated outputs
 report/
