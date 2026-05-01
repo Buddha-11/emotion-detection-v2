@@ -529,6 +529,5 @@ const styles = {
   },
   miniLegendItem: { display: "flex", alignItems: "center", gap: "5px" },
   miniDot: { width: "8px", height: "8px", borderRadius: "50%", flexShrink: 0 },
-
   tipRow: { display: "flex", gap: "10px", alignItems: "flex-start", marginBottom: "8px" },
 };
